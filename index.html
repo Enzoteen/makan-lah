@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.json">
+<title>Little Malaysia: Food Story</title>
+<meta name="claude:search" content="A playable landscape phone game about running a Malaysian kopitiam: customers sit down, and you cook kopi, toast, roti canai and nasi lemak by dragging, cutting and stirring with a finger. Opens on an illustrated coffee shop start screen with a big start button. A cooking and time management game, like Overcooked or Cooking Mama.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Little Malaysia"><meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="apple-touch-icon" href="icon_180.png"><link rel="icon" sizes="32x32" href="icon_32.png"><link rel="icon" sizes="16x16" href="icon_16.png">
+<style>
+@font-face{font-family:Baloo;src:url(baloo2.ttf)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#2b1717;overscroll-behavior:none;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;left:0;top:0;display:block;outline:none;touch-action:none;transform-origin:0 0}
+/* 手机竖着拿时，开始画面和提示也跟游戏一样转 90 度，一打开就是横的 */
+#stage{position:fixed;left:0;top:0;width:100%;height:100%;z-index:1;pointer-events:none;transform-origin:0 0}
+#stage>*{pointer-events:auto}
+@media (orientation:portrait) and (pointer:coarse){#stage{width:100vh;width:100dvh;height:100vw;height:100dvw;transform:translateX(100vw) rotate(90deg)}}
+#cover{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  padding:16px;text-align:center;color:#fff6df;background:#2b1717 url(cover.png) center/cover;font:700 17px/1.4 Baloo,"PingFang SC","Noto Sans SC",sans-serif}
+#cover[hidden]{display:none}
+#board{background:#b8322a;border:4px solid #ffd23f;border-radius:18px;padding:12px 26px;max-width:100%}
+h1{margin:0;font-size:clamp(28px,7vmin,44px);line-height:1.1;color:#ffd23f}
+#board p{margin:4px 0 0;font-size:15px}
+#go{font:inherit;font-size:24px;min-width:230px;min-height:68px;padding:10px 28px;border-radius:18px;border:4px solid #fff6df;background:#1f7a4d;color:#fff}
+#go:disabled{background:#5d4038}
+#go:focus-visible{outline:4px solid #ffd23f}
+progress{width:230px;height:14px;accent-color:#ffd23f}
+#toast{position:absolute;right:12px;bottom:12px;z-index:1;pointer-events:none;background:#2b1717;color:#fff6df;border-radius:12px;padding:6px 12px;font:700 14px/1.4 Baloo,"PingFang SC","Noto Sans SC",sans-serif}
+#toast[hidden]{display:none}
+#note{margin:0;max-width:37em;background:#2b1717;border-radius:12px;padding:8px 14px;font-size:15px}
+/* 打字：放在屏幕最上面，跟手机键盘同一个方向，不跟游戏转 */
+#typing{position:fixed;inset:0;z-index:3;display:flex;align-items:flex-start;justify-content:center;gap:10px;padding:max(16px,env(safe-area-inset-top)) 16px 16px;background:rgba(43,23,23,.8)}
+#typing[hidden]{display:none}
+#typing *{font:700 22px/1.2 Baloo,"PingFang SC","Noto Sans SC",sans-serif;height:56px;border-radius:14px}
+#typing input{flex:1;min-width:0;max-width:340px;padding:0 14px;text-align:center;color:#2b1717;background:#fff6df;border:4px solid #ffd23f;outline:none;-webkit-user-select:text;user-select:text}
+#typing button{padding:0 22px;color:#fff;background:#1f7a4d;border:4px solid #fff6df}
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<form id="typing" hidden><input id="word" aria-label="名字 Name" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" enterkeyhint="done"><button>OK</button></form>
+<div id="stage">
+<div id="toast" role="status" hidden></div>
+<div id="cover">
+  <div id="board"><h1>Little Malaysia</h1><p id="sub"></p></div>
+  <button id="go" disabled></button>
+  <progress id="bar" max="1" value="0"></progress>
+  <p id="note"><span id="saved"></span><br><span id="how"></span></p>
+</div>
+</div>
+<script>
+// 手机直着拿或锁住方向时，把整个游戏转 90 度；index.js 会用这两个函数算大小和手指位置
+let held = null;      // 打字时键盘会把画面挤小，先记住原来的大小，游戏才不会突然变小或转方向
+const upright = () => held ? held.up : innerHeight > innerWidth && matchMedia('(pointer: coarse)').matches;
+self.gameView = () => held ? held.view : upright() ? {w: innerHeight, h: innerWidth} : {w: innerWidth, h: innerHeight};
+self.gamePoint = e => upright() ? [e.clientY, innerWidth - e.clientX] : [e.clientX, e.clientY];
+self.gameRatio = () => Math.min(devicePixelRatio || 1, 2);   // 超过 2 倍肉眼看不出，只会变慢
+const $ = id => document.getElementById(id), canvas = $('canvas');
+// 这一页的字：先用英文；存档选了中文，就换成中文（kopitiam-lang 记着上次的语言）。加一句就两种都要写
+const WORDS = {
+  sub: ['Food Story · Phone test v0.38', '小小马来西亚：美食物语 · 手机试玩版 v0.38'],
+  how: ['Hold your phone sideways and play with your fingers. For sound, turn off silent mode and turn the volume up.', '把手机横着拿，用手指玩。想听声音，请关掉 iPhone 的静音，并调高音量。'],
+  ready: ['Getting ready %s%', '正在准备 %s%'], play: ['Play', '开始玩'], opening: ['Opening…', '开门中…'],
+  finding: ['Looking for your progress…', '正在找你的进度…'],
+  day: ['You reached Day %s. ', '上次玩到第 %s 天。'],
+  here: ['Your progress stays in this phone’s browser. Please use the same browser next time.', '进度会留在这台手机的浏览器里，下次请用同一个浏览器打开。'],
+  apple: [' Closing the browser completely on iPhone may lose it.', 'iPhone 把浏览器整个关掉后，进度可能会不见。'],
+  found: ['Found your progress: Day %s', '找到你的进度：第 %s 天'],
+  account: ['Your progress is saved to your Claude account after each day.', '进度会存在你的 Claude 帐号里，每天打烊后自动存。'],
+  lost: ['Can’t reach your progress right now. Please close and reopen. If you play now, this session may not be kept.', '现在连不上你的进度。请关掉再开一次；如果直接玩，这次的进度可能留不住。'],
+  offline: ['Not connected to your Claude account, so progress stays in this browser for now. If you saved to your account before, please close and reopen.', '还没连上 Claude 帐号，进度先留在这台手机的浏览器里。如果你的进度存在帐号里，请关掉再开一次。'],
+  newer: ['Newer progress found on another device. Opening it…', '别的手机或平板有更新的进度，正在打开…'],
+  saved: ['Progress saved', '进度存好了'], unsaved: ['Not saved yet. Please keep the game open.', '进度还没存好，请先别关游戏'],
+  update: ['A new version is out. Close and reopen after closing time to get it.', '有新版本了。打烊后关掉再开，就会更新。'],
+  broken: ['Could not open. Please send me a screenshot of this line: ', '打不开。请把这一行截图给我：'],
+};
+let chinese = false;
+const say = (k, x = '') => WORDS[k][+chinese].replace('%s', x);
+const speak = lang => {      // 换语言，把已经写在画面上的字也换掉
+  chinese = String(lang).startsWith('zh');
+  document.documentElement.lang = chinese ? 'zh-Hans' : 'en';
+  $('sub').textContent = say('sub'); $('how').textContent = say('how');
+  if (!$('go').disabled) $('go').textContent = say('play');
+};
+try { speak(JSON.parse(localStorage.getItem('kopitiam-lang')) || 'en'); } catch { speak('en'); }
+$('saved').textContent = say('finding'); $('go').textContent = say('ready', 0);
+const turn = () => { canvas.style.transform = upright() ? `translateX(${innerWidth}px) rotate(90deg)` : ''; };
+addEventListener('resize', turn); turn(); setTimeout(turn, 500);      // iPhone 从主屏幕打开时，一开始量到的大小会不准
+
+// 游戏要打字时（取名字）叫这里。键盘没有自己出来，再点一下输入框就会出来
+self.typing = {
+  send() {}, key() {},      // index.js 接上：把字放进游戏、按 Enter
+  open(text) {
+    if (!$('typing').hidden) return;
+    held = {up: upright(), view: gameView()};
+    $('typing').hidden = false; $('word').value = text; $('word').focus(); $('word').select();
+  },
+  close() {
+    if ($('typing').hidden) return;
+    $('word').blur(); $('typing').hidden = true; scrollTo(0, 0);
+    setTimeout(() => { held = null; turn(); }, 400);      // 等键盘收下去
+    canvas.focus();
+  },
+  done() {
+    typing.send($('word').value);
+    typing.close();
+    for (const down of [true, false]) typing.key(down, new KeyboardEvent('key', {key: 'Enter', code: 'Enter'}));
+  }
+};
+$('typing').addEventListener('submit', e => { e.preventDefault(); typing.done(); });
+$('typing').addEventListener('click', e => { if (e.target === $('typing')) typing.done(); });      // 点旁边也算好了
+
+// 手指移动已经由 touchmove 告诉 Godot；pointermove 会连第二根手指也当成滑鼠，正在拖的菜就会跳过去，所以挡掉
+addEventListener('pointermove', e => { if (e.pointerType === 'touch') e.stopImmediatePropagation(); }, true);
+
+// 声音：手机要碰过画面才准出声；切到别的 app 时要安静
+try { navigator.audioSession.type = 'playback'; } catch {}
+const sounds = [], RealAudio = self.AudioContext || self.webkitAudioContext;
+self.AudioContext = class extends RealAudio { constructor(o) { super(o); sounds.push(this); } };
+const wake = () => { if (!document.hidden) sounds.forEach(s => s.state !== 'running' && s.state !== 'closed' && s.resume().catch(() => {})); };
+for (const e of ['touchend', 'pointerup', 'click']) addEventListener(e, wake, true);
+document.addEventListener('visibilitychange', () => document.hidden ? sounds.forEach(s => s.state === 'running' && s.suspend()) : wake());
+
+// 链接只能载入文字类文件，所以引擎（gzip 压过）和游戏都切成几段 base64，放在 parts/*.json，在这里接回去
+const PARTS = {"engine": [8000011, 4693163], "game": [8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 8000011, 7944123]};            // {engine: [每段的大小], game: [...]}
+const total = Object.values(PARTS).flat().reduce((a, b) => a + b);
+let got = 0;
+const part = async (name, i) => {
+  for (let tries = 0; ; tries++) {
+    let mine = 0;
+    try {
+      const r = await fetch(`parts/4dd35685f9/${name}-${i}.json`);
+      if (!r.ok) throw new Error(`${name}-${i}: ${r.status}`);
+      const reader = r.body.getReader(), text = new TextDecoder(), bits = [];
+      for (let x; !(x = await reader.read()).done;) { bits.push(text.decode(x.value, {stream: true})); mine += x.value.length; got += x.value.length; progress(got / total); }
+      const raw = atob(JSON.parse(bits.join('')).b64), bytes = new Uint8Array(raw.length);
+      for (let n = 0; n < raw.length; n++) bytes[n] = raw.charCodeAt(n);
+      return bytes;
+    } catch (e) { got -= mine; if (tries === 2) throw e; await new Promise(r => setTimeout(r, 1000)); }
+  }
+};
+const whole = async name => { const all = []; for (let i = 0; i < PARTS[name].length; i++) all.push(await part(name, i)); return new Blob(all); };
+const progress = x => { $('bar').value = x; if ($('go').disabled) $('go').textContent = say('ready', Math.min(99, Math.floor(x * 100))); };
+const realFetch = self.fetch.bind(self);
+self.fetch = async (url, o) => String(url.url || url).endsWith('index.wasm')
+  ? new Response((await whole('engine')).stream().pipeThrough(new DecompressionStream('gzip')), {headers: {'content-type': 'application/wasm'}})
+  : realFetch(url, o);
+
+// 进度存在 Claude 帐号里（artifact 的 db，只有本人读得到），因为 Claude app 里的网页不一定会留住本机存档。
+// 朋友没有登入，或只有公开链接：帐号里不能存，进度就只留在他们自己的浏览器（Godot 自己的存档，local = true）。
+// 游戏照样写自己的存档文件；这里每秒看一次，变了就上传，开游戏前先把帐号里的放回去。
+const cloud = (() => {
+  const DIR = '/userfs/godot/app_userdata/Kopitiam Story', NAMES = {save: 'savegame.json', lang: 'savegame_language.txt', enzo: 'savegame_enzo.txt'};
+  const BASE = 'kopitiam-synced2', PEND = 'kopitiam-pending', DAY = 'kopitiam-day', LANG = 'kopitiam-lang';      // 上次跟帐号一样的内容；还没传上去的内容；只留在本机时玩到第几天
+  const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+  const kept = k => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch { return {}; } };
+  let doc = null, found = null, local = false, rev = null, run, synced = null,      // run：抹除重来就换一个号码，旧进度才不会因为「玩得更远」跑回来
+     fs = null, busy = false, failed = 0, quiet = 0;
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const within = (p, ms) => Promise.race([p, wait(ms).then(() => { throw new Error('timeout'); })]);
+  const text = f => JSON.stringify([f.save || '', f.lang || '', ...(f.enzo ? [f.enzo] : [])]);      // enzo：解锁了 Enzo 这个角色；没有就不写，才跟旧版记下的一样
+  const info = f => { try { return JSON.parse(f.save); } catch { return null; } };
+  const further = (a, b) => {      // a 是不是玩得比 b 远
+    const n = f => { const d = info(f); return d ? [Math.max(d.max_day || 1, d.day || 1), Object.values(d.stars || {}).reduce((x, y) => x + y, 0), d.total_served || 0] : [0, 0, 0]; };
+    const x = n(a), y = n(b), i = x.findIndex((v, k) => v !== y[k]);
+    return i >= 0 && x[i] > y[i];
+  };
+  const read = () => { const f = {}; for (const k in NAMES) try { f[k] = fs.readFile(`${DIR}/${NAMES[k]}`, {encoding: 'utf8'}); } catch {} return f; };
+  const remember = f => { synced = text(f); keep(BASE, {text: synced, run}); };
+  const toast = (t, ms) => { $('toast').textContent = t; $('toast').hidden = !t; clearTimeout(quiet); if (ms) quiet = setTimeout(() => { $('toast').hidden = true; }, ms); };
+  const connect = async () => {
+    if (doc || local) return;
+    const [db, user] = self.claude ? await Promise.all([claude.use('db'), claude.use('user')]) : [];
+    const guest = !user || (await user.isOwner() === false && await user.can('data.write') !== true);
+    if (guest && !kept(BASE).text) { local = true; navigator.storage?.persist?.().catch(() => {}); return; }      // 这个浏览器存过帐号进度的话，就是暂时没连上，不算朋友
+    const id = user && await user.id();
+    if (!db || !id) throw new Error('no db');
+    doc = db.doc(`data/users/${id}/save`);
+  };
+  const fetchDoc = async () => {      // 只信伺服器确认过的答案；没确认就当成还没连上，绝不当成「没有存档」
+    for (let i = 0; i < 8; i++) {
+      const snap = await within(doc.get(), 10000);
+      if (!snap.metadata.fromCache) { return snap.exists ? snap.data() : null; }
+      await wait(1000);
+    }
+    throw new Error('only cached');
+  };
+  const newer = () => { toast(say('newer')); setTimeout(() => location.reload(), 1500); busy = true; };
+  const day = d => Math.max(d.max_day || 1, d.day || 1);
+  const check = async () => {
+    if (!fs || busy) return;
+    const f = read(), now = text(f);
+    if (f.lang && f.lang !== kept(LANG)) { keep(LANG, f.lang); speak(f.lang); }
+    if (now === synced || !(f.save || f.lang)) return;
+    if (local) { synced = now; toast(''); const d = info(f); if (d) keep(DAY, day(d)); return; }
+    busy = true; keep(PEND, {text: now, rev});
+    try {
+      await within(connect(), 15000);
+      if (local) { toast(''); busy = false; return; }
+      const there = await fetchDoc();
+      if (there && text(there.files) === now) { rev = there.rev; run = there.run; remember(f); failed = 0; toast(''); busy = false; return; }      // 上次其实已经传到
+      if (there && there.rev !== rev && (there.run !== run || !further(f, there.files))) return newer();      // 别台玩得更远，或已经抹除重来，不可以盖掉
+      const mine = crypto.randomUUID();
+      if (there && further(there.files, f)) run = mine;      // 进度变少，只会是玩家抹除重来
+      await within(doc.set({rev: mine, at: new Date().toISOString(), files: f, ...(run && {run})}), 15000);
+      rev = mine; remember(f); failed = 0;
+      toast(f.save ? say('saved') : '', 2000);
+    } catch (e) {
+      console.error('save', e && (e.code || e.message));
+      if (++failed >= 2) toast(say('unsaved'));
+      await wait(4000);
+    }
+    busy = false;
+  };
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) return check();
+    if (!fs || busy || !doc || text(read()) !== synced) return;
+    try { const there = await fetchDoc(); if (there && there.rev !== rev && !busy) newer(); } catch {}
+  });
+  return {
+    say: toast,
+    async find() {      // 开始画面：先看帐号里有没有进度
+      try {
+        await within((async () => { await connect(); if (!local) found = await fetchDoc(); })(), 20000);
+        if (local) {
+          const n = kept(DAY), apple = /iPhone|iPad|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+          $('saved').textContent = (n > 0 ? say('day', n) : '') + say('here')
+            + (apple && self !== top ? say('apple') : '');      // Safari 不长留「网页里的网页」的资料
+          return;
+        }
+        const d = found && info(found.files);
+        if (found && found.files.lang) speak(found.files.lang);
+        $('saved').textContent = d ? say('found', day(d)) : say('account');
+      } catch (e) {
+        console.error('find', e && (e.code || e.message));
+        $('saved').textContent = doc || kept(BASE).text ? say('lost')
+          : say('offline');
+      }
+    },
+    open(FS) {      // Godot 刚接好存档文件夹，还没开始读
+      fs = FS;
+      const here = read();
+      const base = kept(BASE), pend = kept(PEND), now = text(here);
+      if (found) {
+        rev = found.rev; run = found.run;
+        const mine = (now === pend.text && pend.rev === rev)      // 这台刚改、还没传完就关掉
+          || (now !== base.text && base.run === run && further(here, found.files));
+        if (!mine) {
+          fs.mkdirTree(DIR);
+          for (const k in NAMES) if (found.files[k]) fs.writeFile(`${DIR}/${NAMES[k]}`, found.files[k]);
+          remember(read());
+        } else if (found.files.enzo && !here.enzo) fs.writeFile(`${DIR}/${NAMES.enzo}`, found.files.enzo);
+      }
+      setInterval(check, 1000);
+    }
+  };
+})();
+// 固定网址：手机常把旧网页留在后台，所以每次切回来都看有没有新版。还没开始玩就直接换，玩到一半只提醒（Claude 链接由 Claude 自己换）
+if (self === top) document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) return;
+  try {
+    const page = await (await realFetch('index.html', {cache: 'no-store'})).text();
+    if (!page.includes('const PARTS') || page.includes('parts/4dd35685f9/')) return;
+    if (!$('cover').hidden && !$('go').disabled) location.reload(); else if ($('cover').hidden) cloud.say(say('update'), 8000);
+  } catch {}
+});
+const fail = e => { console.error(e); $('cover').hidden = false; $('bar').hidden = true; $('go').hidden = true;
+  $('note').textContent = say('broken') + (e && e.message || e); };
+</script>
+<script src="index.js"></script>
+<script>
+{
+  const config = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":true,"fileSizes":{"index.pck":83958084,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+  const go = $('go'), bar = $('bar');
+  const start = async () => {
+    const missing = Engine.getMissingFeatures({threads: false});
+    if (missing.length) throw new Error(missing.join(', '));
+    const engine = new Engine({...config, canvas, onExit() { location.reload(); }});
+    await Promise.all([cloud.find(), engine.init('index'), whole('game').then(b => b.arrayBuffer()).then(b => engine.preloadFile(b, 'index.pck'))]);
+    bar.hidden = true; go.disabled = false; go.textContent = say('play');
+    go.onclick = async () => {
+      go.disabled = true; go.textContent = say('opening');
+      try { await engine.start({args: ['--main-pack', 'index.pck']}); $('cover').hidden = true; canvas.focus(); } catch (e) { fail(e); }
+    };
+  };
+  start().catch(fail);
+}
+</script>
+</body>
+</html>
